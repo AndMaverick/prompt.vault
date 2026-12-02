@@ -7,7 +7,8 @@ import os
 import sys
 from typing import Any
 
-from . import gates
+from . import compose, gates
+from .durable import ConflictError, DurableVault
 from .lint import SEVERITIES
 from .template import TemplateError
 from .vault import IntegrityError, PolicyError, PromptVault, RefError
@@ -102,9 +103,20 @@ def main(argv: list[str] | None = None) -> int:
     dl = sub.add_parser("deploys")
     dl.add_argument("name", nargs="?")
     sub.add_parser("head")
+    sub.add_parser("graph", help="include dependencies between prompts ({{> name}}); exit 1 if there is a cycle")
+    im = sub.add_parser("impact", help="every prompt a change to NAME can alter")
+    im.add_argument("name")
+    cp = sub.add_parser("compile", help="expand includes and print the pinned closure hash")
+    cp.add_argument("name")
+    cp.add_argument("ref", nargs="?")
+    cp.add_argument("--closure", action="store_true", help="print the closure instead of the text")
     args = ap.parse_args(argv)
     try:
-        vault = PromptVault.load(args.file) if os.path.exists(args.file) else PromptVault()
+        durable = args.file.endswith((".db", ".sqlite"))
+        if durable:
+            vault: PromptVault = DurableVault(args.file)
+        else:
+            vault = PromptVault.load(args.file) if os.path.exists(args.file) else PromptVault()
         code = 0
         size = vault.size
         if args.cmd == "commit":
@@ -179,9 +191,29 @@ def main(argv: list[str] | None = None) -> int:
                       + (f"  {'; '.join(e['reasons'])}" if e["reasons"] else ""))
         elif args.cmd == "head":
             print(vault.head)
-        if vault.size != size:
+        elif args.cmd == "graph":
+            g = compose.graph(vault)
+            for n, deps in g.items():
+                print(f"{n:<24}" + (" -> " + ", ".join(deps) if deps else ""))
+            cycles = compose.find_cycles(g)
+            for cyc in cycles:
+                print("cycle: " + " -> ".join(cyc), file=sys.stderr)
+            code = 1 if cycles else 0
+        elif args.cmd == "impact":
+            print("\n".join(compose.impact(vault, args.name)) or "nothing depends on it")
+        elif args.cmd == "compile":
+            out = compose.compile(vault, args.name, _ref(args.ref))
+            if args.closure:
+                print("\n".join(f"{n} {d}" for n, d in out.closure.items()))
+            else:
+                print(out.text)
+            print(f"closure {out.hash}", file=sys.stderr)
+        if not durable and vault.size != size:
             vault.save(args.file)
         return code
+    except ConflictError as exc:
+        print(f"conflict: {exc}", file=sys.stderr)
+        return 3
     except (OSError, ValueError, KeyError, LookupError, PermissionError) as exc:
         kind = "integrity" if isinstance(exc, IntegrityError) else "refused" if isinstance(exc, PolicyError) else "error"
         print(f"{kind}: {exc.args[0] if isinstance(exc, KeyError) and exc.args else exc}", file=sys.stderr)

@@ -91,3 +91,15 @@ def test_random_dags_never_cycle_and_random_back_edges_always_do():
         for k in range(i, n - 1):
             g[f"n{k}"] = list({*g[f"n{k}"], f"n{k + 1}"})
         assert find_cycles(g)
+
+
+def test_closure_gate_records_evidence_and_refuses_broken_includes():
+    from prompt_vault.compose import closure_gate
+    v = make()
+    rel = v.release("agent", "prod", closure_gate(v))
+    assert rel.ok and rel.evidence["closure_hash"] == compile(v, "agent").hash
+    assert v.deploy_log("agent")[0]["evidence"]["closure"]["tone"] == v.get("tone").digest
+    v.commit("agent", "{{> ghost}}")
+    rel = v.release("agent", "prod", closure_gate(v))
+    assert not rel.ok and "does not compile" in rel.reasons[0]
+    assert v.get("agent", "prod").number == 1  # prod still serves the compilable version

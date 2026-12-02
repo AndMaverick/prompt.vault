@@ -127,3 +127,21 @@ class CliTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_cli_durable_db_and_compose(tmp_path, capsys):
+    db = str(tmp_path / "p.db")
+    from prompt_vault.cli import main
+    assert main(["--file", db, "commit", "tone", "--text", "Be brief."]) == 0
+    assert main(["--file", db, "commit", "agent", "--text", "Hi. {{> tone}}"]) == 0
+    capsys.readouterr()
+    assert main(["--file", db, "compile", "agent"]) == 0
+    out = capsys.readouterr()
+    assert "Hi. Be brief." in out.out and "closure " in out.err
+    assert main(["--file", db, "impact", "tone"]) == 0
+    assert capsys.readouterr().out.strip() == "agent"
+    assert main(["--file", db, "commit", "tone", "--text", "{{> agent}}"]) == 0
+    capsys.readouterr()
+    assert main(["--file", db, "graph"]) == 1
+    assert "cycle: " in capsys.readouterr().err
+    assert main(["--file", db, "verify"]) == 0

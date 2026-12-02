@@ -139,3 +139,19 @@ def commit_checked(vault: PromptVault, name: str, text: str, **kw):
         if name in cyc:
             raise CycleError(cyc)
     return vault.commit(name, text, **kw)
+
+
+def closure_gate(vault: PromptVault):
+    """A release gate: the version must compile (no cycle, no missing include, no conflicting pins). The closure hash is recorded
+    in the deploy event as evidence, so the log says exactly which dependency versions were live."""
+    from .gates import GateResult
+
+    def gate(version):
+        try:
+            c = compile(vault, version.name, version.number)
+        except (ValueError, LookupError) as exc:
+            return GateResult(False, f"does not compile: {exc}")
+        return GateResult(True, evidence={"closure": c.closure, "closure_hash": c.hash})
+
+    gate.__name__ = "closure_gate"
+    return gate

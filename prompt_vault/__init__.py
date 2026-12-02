@@ -6,7 +6,8 @@ append-only hash-chained log so history cannot be rewritten without it showing.
 """
 from __future__ import annotations
 
-from . import gates
+from . import compose, gates
+from .durable import ConflictError, DurableVault
 from .diffing import Change, blame, compare
 from .gates import GateResult, all_of, command_gate, lint_gate, named, threshold_gate
 from .lint import Finding, estimate_tokens, lint
@@ -19,5 +20,5 @@ __all__ = [
     "PromptVault", "Version", "Release", "RefError", "PolicyError", "IntegrityError", "GENESIS", "digest_of",
     "Change", "compare", "blame", "Finding", "lint", "estimate_tokens", "Variable", "variables", "render",
     "TemplateError", "MissingVariable", "UnknownVariable", "GateResult", "gates", "lint_gate", "threshold_gate", "all_of",
-    "command_gate", "named", "__version__",
+    "command_gate", "named", "DurableVault", "ConflictError", "compose", "__version__",
 ]
