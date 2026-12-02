@@ -32,23 +32,36 @@ class AccessError(PermissionError):
 
 
 class AccessPolicy:
-    def __init__(self) -> None:
+    """Grants held in memory, or, with ``vault``, recorded as events in the vault's hash chain (replayable, tamper evident)."""
+
+    def __init__(self, vault: PromptVault | None = None) -> None:
+        self._vault = vault
         self._grants: dict[tuple[str, str], str] = {}
         self._lock = threading.Lock()
 
-    def grant(self, principal: str, tenant: str, role: str) -> None:
+    def grant(self, principal: str, tenant: str, role: str, by: str = "") -> None:
         if role not in ROLES:
             raise ValueError(f"unknown role {role!r}")
         if not _TENANT.fullmatch(tenant):
             raise ValueError(f"bad tenant id {tenant!r}")
+        if self._vault is not None:
+            self._vault.grant(principal, tenant, role, by)
+            return
         with self._lock:
             self._grants[(principal, tenant)] = role
 
-    def revoke(self, principal: str, tenant: str) -> None:
+    def revoke(self, principal: str, tenant: str, by: str = "") -> None:
+        if self._vault is not None:
+            self._vault.grant(principal, tenant, None, by)
+            return
         with self._lock:
             self._grants.pop((principal, tenant), None)
 
     def role(self, principal: str, tenant: str) -> str | None:
+        if self._vault is not None:
+            if isinstance(self._vault, DurableVault):
+                self._vault.refresh()  # a revocation by another connection applies immediately
+            return self._vault.grants.get((principal, tenant))
         with self._lock:
             return self._grants.get((principal, tenant))
 
@@ -132,6 +145,15 @@ class TenantView:
         self._need("reader")
         self._q(name)
         return compose.impact(_Scoped(self), name)  # type: ignore[arg-type]
+
+    def grant(self, principal: str, role: str) -> None:
+        """An admin of this tenant gives or changes a role within this tenant only. Recorded in the chain when the policy is."""
+        self._need("admin")
+        self._policy.grant(principal, self.tenant, role, self.principal)
+
+    def revoke(self, principal: str) -> None:
+        self._need("admin")
+        self._policy.revoke(principal, self.tenant, self.principal)
 
     # ---------------------------------------------------------------------------------------------------- writing
     def commit(self, name: str, text: str, note: str = "", *, config: Mapping[str, Any] | None = None,

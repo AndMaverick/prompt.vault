@@ -87,6 +87,7 @@ class PromptVault:
         self._versions: dict[str, list[Version]] = {}
         self._tags: dict[tuple[str, str], Version] = {}
         self._events: list[dict[str, Any]] = []
+        self.grants: dict[tuple[str, str], str] = {}  # (principal, tenant) -> role, replayed from grant events
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self.stages: tuple[str, ...] = ()
         self.protected: frozenset[str] = frozenset()
@@ -112,6 +113,12 @@ class PromptVault:
         kind = e["type"]
         if kind == "policy":
             self.stages, self.protected = tuple(e["stages"]), frozenset(e["protected"])
+        elif kind == "grant":
+            key = (e["principal"], e["tenant"])
+            if e["role"] is None:
+                self.grants.pop(key, None)
+            else:
+                self.grants[key] = e["role"]
         elif kind == "commit":
             history = self._versions.setdefault(e["name"], [])
             if e["number"] != len(history) + 1:
@@ -126,6 +133,14 @@ class PromptVault:
     def configure(self, stages: Iterable[str] = (), protected: Iterable[str] = ()) -> None:
         """Set the promotion path and protected tags. The change is itself recorded, so weakening a policy leaves a trace."""
         self._record({"type": "policy", "stages": list(stages), "protected": sorted(protected)})
+
+    def grant(self, principal: str, tenant: str, role: str | None, by: str = "") -> None:
+        """Record an access grant (``role=None`` revokes). It is an event in the chain, so grants are replayable and tampering shows."""
+        self._record({"type": "grant", "principal": principal, "tenant": tenant, "role": role, "by": by})
+
+    def note(self, kind: str, **fields: Any) -> dict[str, Any]:
+        """Record an informational event (for example a rollback check) in the chain. It does not change any state."""
+        return self._record({"type": kind, **_jsonable(fields)})
 
     # ------------------------------------------------------------------------------------------------------ commits
     def commit(self, name: str, text: str, note: str = "", *, config: Mapping[str, Any] | None = None, author: str = "") -> Version:

@@ -81,7 +81,7 @@ class DurableVault(PromptVault):
 
     # --------------------------------------------------------------------------------------------------- replay
     def _reset(self) -> None:
-        self._versions, self._tags, self._events = {}, {}, []
+        self._versions, self._tags, self._events, self.grants = {}, {}, [], {}
         self.stages, self.protected = (), frozenset()
 
     def _sync(self) -> int:
@@ -222,6 +222,12 @@ class DurableVault(PromptVault):
 
     def rollback(self, name: str, ref: int | str, by: str = "") -> Version:
         return self._write(lambda: PromptVault.rollback(self, name, ref, by))
+
+    def grant(self, principal: str, tenant: str, role: str | None, by: str = "") -> None:
+        return self._write(lambda: PromptVault.grant(self, principal, tenant, role, by))
+
+    def note(self, kind: str, **fields: Any) -> dict[str, Any]:
+        return self._write(lambda: PromptVault.note(self, kind, **fields))
 
     def configure(self, stages: Iterable[str] = (), protected: Iterable[str] = ()) -> None:
         return self._write(lambda: PromptVault.configure(self, stages, protected))
