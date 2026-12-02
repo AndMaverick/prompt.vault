@@ -4,7 +4,9 @@ Every mutation runs in one ``BEGIN IMMEDIATE`` transaction: the writer first rep
 looked, then checks its precondition, then appends. A writer that holds a stale view therefore cannot overwrite a newer one, and a
 caller can pass ``expected`` to turn a lost race into a :class:`ConflictError` instead of a silent last-writer-wins.
 
-Use one ``DurableVault`` per thread or process. Gates run inside the write transaction, so a slow gate holds the write lock.
+Use one ``DurableVault`` per thread or process. Reads refresh from the database first, so they see other writers' committed events.
+Gates run inside the write transaction (the gate must judge the version that will actually move, so the check and the move cannot
+be separated); a slow gate holds the write lock and other writers wait up to the 60 s busy timeout.
 """
 from __future__ import annotations
 
@@ -24,7 +26,37 @@ class ConflictError(RuntimeError):
 
 
 T = TypeVar("T")
-_SCHEMA = "CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, hash TEXT NOT NULL, body TEXT NOT NULL)"
+SCHEMA_VERSION = 2
+_V1 = "CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, hash TEXT NOT NULL, body TEXT NOT NULL)"
+
+
+class SchemaError(RuntimeError):
+    """The database was written by a newer version of this library than the one opening it."""
+
+
+def _migrate(db: sqlite3.Connection) -> None:
+    """Bring the file to SCHEMA_VERSION in one transaction. v1 (no user_version) had only seq, hash, body. v2 adds the queryable
+    columns ``kind`` and ``at`` and backfills them from each event body; the chain itself is never touched."""
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version > SCHEMA_VERSION:
+            raise SchemaError(f"database schema v{version} is newer than this library (v{SCHEMA_VERSION})")
+        db.execute(_V1)
+        if version < 2:
+            cols = {r[1] for r in db.execute("PRAGMA table_info(events)")}
+            for col in ("kind", "at"):
+                if col not in cols:
+                    db.execute(f"ALTER TABLE events ADD COLUMN {col} TEXT")
+        # rows written by an older library after an upgrade have NULL columns: fill them every time we open
+        for seq, body in db.execute("SELECT seq, body FROM events WHERE kind IS NULL").fetchall():
+            e = json.loads(body)
+            db.execute("UPDATE events SET kind=?, at=? WHERE seq=?", (e.get("type"), e.get("at"), seq))
+        db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        db.execute("COMMIT")
+    except BaseException:
+        db.execute("ROLLBACK")
+        raise
 
 
 class DurableVault(PromptVault):
@@ -38,7 +70,7 @@ class DurableVault(PromptVault):
         self._db = sqlite3.connect(path, isolation_level=None, timeout=60, check_same_thread=False)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=FULL")
-        self._db.execute(_SCHEMA)
+        _migrate(self._db)
         self.refresh()
         stages, protected = tuple(stages), tuple(protected)
         if (stages or protected) and (stages, frozenset(protected)) != (self.stages, self.protected):
@@ -59,7 +91,7 @@ class DurableVault(PromptVault):
             event = json.loads(body)
             if seq != len(self._events) + 1 or event.get("seq") != seq:
                 raise IntegrityError(f"event {seq}: out of sequence")
-            if event.get("prev") != self.head:
+            if event.get("prev") != (self._events[-1]["hash"] if self._events else GENESIS):
                 raise IntegrityError(f"event {seq}: does not follow the event before it")
             if _chain(event["prev"], {k: v for k, v in event.items() if k not in ("prev", "hash")}) != event.get("hash") or h != event["hash"]:
                 raise IntegrityError(f"event {seq}: content does not match its hash")
@@ -68,6 +100,64 @@ class DurableVault(PromptVault):
             self._apply(event)
             self._events.append(event)
         return len(rows)
+
+    @property
+    def schema_version(self) -> int:
+        return int(self._db.execute("PRAGMA user_version").fetchone()[0])
+
+    # ----------------------------------------------------------------------------------------------- fresh reads
+    def _fresh(self) -> None:
+        if not self._depth:
+            self.refresh()
+
+    @property
+    def head(self) -> str:
+        self._fresh()
+        return super().head
+
+    @property
+    def size(self) -> int:
+        self._fresh()
+        return len(self._events)
+
+    def get(self, name: str, ref: int | str | None = None) -> Version:
+        self._fresh()
+        return super().get(name, ref)
+
+    def history(self, name: str) -> list[Version]:
+        self._fresh()
+        return super().history(name)
+
+    def names(self) -> list[str]:
+        self._fresh()
+        return super().names()
+
+    def tags(self, name: str) -> dict[str, Version]:
+        self._fresh()
+        return super().tags(name)
+
+    def events(self) -> list[dict[str, Any]]:
+        self._fresh()
+        return super().events()
+
+    def deploy_log(self, name: str | None = None, tag: str | None = None, passed: bool | None = None) -> list[dict[str, Any]]:
+        self._fresh()
+        return super().deploy_log(name, tag, passed)
+
+    def import_jsonl(self, text: str, expected_head: str | None = None) -> int:
+        """Load an exported log into this (empty) database, keeping every hash, so the chain verifies exactly as it did in the
+        file. The log is verified first (as :meth:`PromptVault.from_jsonl` does); a log that was edited, reordered or truncated
+        against ``expected_head`` is refused and nothing is written. Returns the number of events imported."""
+        source = PromptVault.from_jsonl(text, expected_head=expected_head)
+        def go() -> int:
+            if self._events:
+                raise ValueError("import needs an empty database")
+            for e in source._events:
+                self._db.execute("INSERT INTO events (seq, hash, body, kind, at) VALUES (?, ?, ?, ?, ?)",
+                                 (e["seq"], e["hash"], json.dumps(e, sort_keys=True, ensure_ascii=False), e["type"], e["at"]))
+            self._sync()
+            return len(source._events)
+        return self._write(go)
 
     def refresh(self) -> int:
         """Pick up other writers' events. Returns how many were applied."""
@@ -83,8 +173,8 @@ class DurableVault(PromptVault):
         event = super()._record(event)
         if self._fault:
             self._fault("before_insert")
-        self._db.execute("INSERT INTO events (seq, hash, body) VALUES (?, ?, ?)",
-                         (event["seq"], event["hash"], json.dumps(event, sort_keys=True, ensure_ascii=False)))
+        self._db.execute("INSERT INTO events (seq, hash, body, kind, at) VALUES (?, ?, ?, ?, ?)",
+                         (event["seq"], event["hash"], json.dumps(event, sort_keys=True, ensure_ascii=False), event["type"], event["at"]))
         if self._fault:
             self._fault("after_insert")
         return event
