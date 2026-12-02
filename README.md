@@ -114,7 +114,7 @@ python -m pytest -q
 
 **Related repositories:** [eval.forge](https://github.com/AndMaverick/eval.forge) supplies the check a promotion gate should rest on. [mao-framework](https://github.com/AndMaverick/mao-framework) has a smaller module, `mao.vault`, that versions prompts behind gated deploys inside a governed run.
 
-MIT licensed. Built by [AndMaverick LLC](https://www.andmaverick.com).
+Proprietary software of AndMaverick LLC; the original public baseline remains available under the MIT License (see LICENSE, LICENSE-MIT and NOTICE.md). Built by [AndMaverick LLC](https://www.andmaverick.com).
 
 ---
 
