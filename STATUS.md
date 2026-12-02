@@ -4,13 +4,13 @@ Measured on 2026-12-02, Python 3.13, shared container (2 CPUs, other jobs runnin
 
 ## Size
 
-- Product source (`git ls-files 'prompt_vault/*.py'`): 1254 physical lines, 1051 non-blank. New in this round: `durable.py` 146, `compose.py` 157, plus edits to `cli.py` and `__init__.py`.
-- Tests (`git ls-files 'tests/*.py'`): 957 physical lines, 794 non-blank. New: `test_durable.py` 177, `test_compose.py` 105, one CLI test.
+- Product source (`git ls-files 'prompt_vault/*.py'`): 1513 physical lines, 1260 non-blank. New in this round: `durable.py`, `compose.py`, `tenancy.py`, plus edits to `cli.py` and `__init__.py`.
+- Tests (`git ls-files 'tests/*.py'`): 1237 physical lines, 1029 non-blank. New: `test_durable.py`, `test_compose.py`, `test_migrate_import.py`, `test_tenancy.py`, two CLI tests.
 
 ## Tests
 
-- `python -m pytest -q`: 98 passed, 0 failed, 1.40 s. 78 of those are the original tests, unchanged. Load average at the start of the run: 1.31.
-- Coverage (`coverage run --branch`): 97% total, `durable.py` 91%, `compose.py` 95%.
+- `python -m pytest -q`: 120 passed, 0 failed, 3.33 s. 78 of those are the original tests, unchanged. Load average at the start of the run: 1.06.
+- Coverage (`coverage run --branch`): 97% total, `durable.py` 96%, `compose.py` 95%, `tenancy.py` 94%.
 - `ruff check .` clean, `mypy --strict prompt_vault` clean.
 
 ## What the new tests do
@@ -20,31 +20,37 @@ Measured on 2026-12-02, Python 3.13, shared container (2 CPUs, other jobs runnin
 - Fault injection at three points inside the write transaction (before insert, after insert, before commit): nothing partial is stored and the in-memory state is rebuilt from the database.
 - SIGKILL of a committing subprocess, three rounds: every acknowledged commit survives and the chain verifies.
 - Edited row and deleted middle row in the SQLite file: opening raises `IntegrityError`.
+- Schema upgrade: a database is built by the code at commit 09b3151 (extracted with `git archive`, schema v1, no `user_version`), then opened with the current code. The chain bytes are unchanged, `kind` and `at` are backfilled, version 2 is recorded, and later commits work. A newer schema is refused and rows written by an older writer after upgrade are backfilled on open.
+- JSONL import: the chain, heads and JSONL round-trip are byte-identical; edited, reordered, dropped-middle, garbage and truncated (against a published head) logs are rejected and nothing is written; a non-empty database refuses the import.
+- Reads (`get`, `history`, `names`, `tags`, `events`, `head`, `size`, `deploy_log`) refresh from the database, tested across two connections.
+- Tenancy, on both the in-memory and SQLite vaults: role ordering, immediate revocation (including a view made before the revocation), names that try to address another tenant (separators, `..`, NUL, empty), cross-tenant includes refused at commit and at compile (including text written underneath the view), author forced to the principal, events filtered to the tenant, 500 seeded random hostile names, and three tenants committing concurrently on separate connections.
 - 80 seeded random operations produce byte-identical JSONL to the in-memory vault.
 - Random DAGs (seeded) never report a cycle, random back edges always do; a 5000-node chain does not overflow the stack.
 
 ## Benchmark (`python bench.py`)
 
-Two runs, because the durable figures moved a lot between them with disk and CPU contention:
+Three runs, because the durable figures moved a lot between them with disk and CPU contention:
 
-| | run 1 (load 1.03) | run 2 (load 1.3 to 1.5) |
-|---|---|---|
-| durable commits, synchronous=FULL | 3197/s (0.31 ms) | 286/s (3.49 ms) |
-| 4 threads, 200 attempts with `expected=` | 197 won, 3 conflicts, 0.11 s | 196 won, 4 conflicts, 0.92 s |
-| graph and cycle search, 2000 chained prompts | 5.3 ms | 8.6 ms |
-| compile a 30-deep chain | 0.08 ms | 0.15 ms |
+| | run 1 (load 1.03) | run 2 (load 1.3 to 1.5) | run 3 (load 1.06 to 1.29, after the schema work) |
+|---|---|---|---|
+| durable commits, synchronous=FULL | 3197/s (0.31 ms) | 286/s (3.49 ms) | 3561/s (0.28 ms) |
+| 4 threads, 200 attempts with `expected=` | 197 won, 3 conflicts, 0.11 s | 196 won, 4 conflicts, 0.92 s | 200 won, 0 conflicts, 0.10 s |
+| graph and cycle search, 2000 chained prompts | 5.3 ms | 8.6 ms | 3.5 ms |
+| compile a 30-deep chain | 0.08 ms | 0.15 ms | 0.05 ms |
 
 ## Not run
 
 - Power-loss testing (SIGKILL kills the process, not the machine; fsync behaviour of the disk is trusted).
+- Downgrade (new schema opened by the old library is only checked for the row backfill, not exercised end to end).
 - Python 3.10 to 3.12 (CI matrix covers them; only 3.13 was run here).
 - Multi-process contention beyond threads and the single SIGKILL writer.
 
 ## Known limitations
 
-- Reads on a `DurableVault` see the state as of the last write or `refresh()`.
-- Gates run inside the write transaction and hold the write lock while they run.
+- Gates run inside the write transaction and hold the write lock while they run. This is deliberate: the gate must judge the version that actually moves, so check and move cannot be separated. Other writers wait up to the 60 s busy timeout.
+- Reads refresh from the database on every call, which costs one indexed query each.
+- Tenancy grants live in memory in `AccessPolicy`, not in the chain, and the tenant namespace is a name prefix inside one shared log: it isolates the API, not the file. Anyone with the SQLite file can read every tenant. `admin` currently equals `releaser`.
 - An unpinned include follows the newest version. If two paths in one tree need different versions of a prompt, `compile` raises rather than choosing.
 - Plain `commit` does not check for include cycles; `compose.commit_checked`, `closure_gate` and `graph` do.
 - The SQLite file can be rebuilt wholesale with a fresh chain by someone with write access. Publish `head` outside the file to detect that.
-- No migration from a JSONL file into a `.db` file yet, no tenant isolation, no schema migration of prompt config.
+- No schema migration of prompt config (only the SQLite schema is versioned). Stages and protected tags are global, not per tenant.
