@@ -9,8 +9,10 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass, field
+from typing import Any
 
-from .vault import PromptVault, RefError
+from .gates import Gate, GateResult
+from .vault import PromptVault, RefError, Version
 
 INCLUDE = re.compile(r"(?<!\\)\{\{>\s*([A-Za-z0-9_.\-/]+)(?:@([A-Za-z0-9_]+))?\s*\}\}")
 MAX_DEPTH = 32
@@ -131,7 +133,7 @@ def verify_closure(vault: PromptVault, compiled: Compiled) -> list[str]:
     return problems
 
 
-def commit_checked(vault: PromptVault, name: str, text: str, **kw):
+def commit_checked(vault: PromptVault, name: str, text: str, **kw: Any) -> Version:
     """Commit only if the new text would not create an include cycle. Refuses before anything is written."""
     g = graph(vault)
     g[name] = [d for d, _ in includes(text)]
@@ -141,12 +143,10 @@ def commit_checked(vault: PromptVault, name: str, text: str, **kw):
     return vault.commit(name, text, **kw)
 
 
-def closure_gate(vault: PromptVault):
+def closure_gate(vault: PromptVault) -> Gate:
     """A release gate: the version must compile (no cycle, no missing include, no conflicting pins). The closure hash is recorded
     in the deploy event as evidence, so the log says exactly which dependency versions were live."""
-    from .gates import GateResult
-
-    def gate(version):
+    def gate(version: Version) -> GateResult:
         try:
             c = compile(vault, version.name, version.number)
         except (ValueError, LookupError) as exc:

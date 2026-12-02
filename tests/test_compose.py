@@ -3,7 +3,7 @@ import random
 import pytest
 
 from prompt_vault import PromptVault
-from prompt_vault.compose import (CycleError, commit_checked, compile, find_cycles, graph, impact, includes, verify_closure)
+from prompt_vault.compose import CycleError, commit_checked, compile, find_cycles, graph, impact, includes, verify_closure
 from prompt_vault.vault import RefError
 
 
@@ -64,7 +64,7 @@ def test_self_include_and_missing_ref_and_escape():
     with pytest.raises(RefError):
         compile(v, "m")
     v.commit("e", "literal \\{{> tone}}")
-    assert includes(v.get("e").text) == [] 
+    assert includes(v.get("e").text) == []
 
 
 def test_deep_chain_no_recursion_error_in_cycle_finder_and_depth_limit():

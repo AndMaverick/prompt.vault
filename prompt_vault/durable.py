@@ -13,15 +13,17 @@ import sqlite3
 import threading
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime
-from typing import Any
+from typing import Any, TypeVar
 
-from .vault import GENESIS, IntegrityError, PromptVault, _chain, digest_of
+from .gates import Gate
+from .vault import GENESIS, IntegrityError, PromptVault, Release, Version, _chain, digest_of
 
 
 class ConflictError(RuntimeError):
     """The prompt changed since the caller last read it (optimistic concurrency check failed)."""
 
 
+T = TypeVar("T")
 _SCHEMA = "CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, hash TEXT NOT NULL, body TEXT NOT NULL)"
 
 
@@ -87,7 +89,7 @@ class DurableVault(PromptVault):
             self._fault("after_insert")
         return event
 
-    def _write(self, fn: Callable[[], Any]) -> Any:
+    def _write(self, fn: Callable[[], T]) -> T:
         with self._lock:
             if self._depth:
                 return fn()
@@ -111,10 +113,10 @@ class DurableVault(PromptVault):
                 self._depth = 0
 
     def commit(self, name: str, text: str, note: str = "", *, config: Mapping[str, Any] | None = None, author: str = "",
-               expected: int | None = None):  # type: ignore[override]
+               expected: int | None = None) -> Version:
         """As :meth:`PromptVault.commit`. ``expected`` is the version number the caller last saw (0 for a new prompt):
         if the prompt has moved on, :class:`ConflictError` is raised and nothing is written."""
-        def go():
+        def go() -> Version:
             if expected is not None:
                 have = len(self._versions.get(name, []))
                 if have != expected:
@@ -122,16 +124,16 @@ class DurableVault(PromptVault):
             return PromptVault.commit(self, name, text, note, config=config, author=author)
         return self._write(go)
 
-    def tag(self, name, tag, ref=None, by=""):
+    def tag(self, name: str, tag: str, ref: int | str | None = None, by: str = "") -> Version:
         return self._write(lambda: PromptVault.tag(self, name, tag, ref, by))
 
-    def release(self, name, tag, gate=None, ref=None, by=""):
+    def release(self, name: str, tag: str, gate: Gate | None = None, ref: int | str | None = None, by: str = "") -> Release:
         return self._write(lambda: PromptVault.release(self, name, tag, gate, ref, by))
 
-    def rollback(self, name, ref, by=""):
+    def rollback(self, name: str, ref: int | str, by: str = "") -> Version:
         return self._write(lambda: PromptVault.rollback(self, name, ref, by))
 
-    def configure(self, stages=(), protected=()):
+    def configure(self, stages: Iterable[str] = (), protected: Iterable[str] = ()) -> None:
         return self._write(lambda: PromptVault.configure(self, stages, protected))
 
     def tamper_check(self) -> list[str]:

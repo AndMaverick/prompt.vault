@@ -1,11 +1,12 @@
 import os
+import pathlib
 import random
 import signal
+import sqlite3
 import subprocess
 import sys
 import textwrap
 import threading
-import sqlite3
 import time
 
 import pytest
@@ -148,12 +149,12 @@ def test_sigkill_mid_stream_loses_nothing_acknowledged(tmp_path):
     for _ in range(3):
         proc = subprocess.Popen([sys.executable, "-c", code], cwd=os.getcwd())
         for _ in range(200):
-            if os.path.exists(ack) and int(open(ack).read() or 0) > 5:
+            if os.path.exists(ack) and int(pathlib.Path(ack).read_text() or 0) > 5:
                 break
             time.sleep(0.05)
         proc.send_signal(signal.SIGKILL)
         proc.wait()
-        acked = int(open(ack).read())
+        acked = int(pathlib.Path(ack).read_text())
         v = DurableVault(p)
         assert v.tamper_check() == []
         assert len(v.history("k")) >= acked  # every acknowledged commit survived

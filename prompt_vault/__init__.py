@@ -7,8 +7,8 @@ append-only hash-chained log so history cannot be rewritten without it showing.
 from __future__ import annotations
 
 from . import compose, gates
-from .durable import ConflictError, DurableVault
 from .diffing import Change, blame, compare
+from .durable import ConflictError, DurableVault
 from .gates import GateResult, all_of, command_gate, lint_gate, named, threshold_gate
 from .lint import Finding, estimate_tokens, lint
 from .template import MissingVariable, TemplateError, UnknownVariable, Variable, render, variables
