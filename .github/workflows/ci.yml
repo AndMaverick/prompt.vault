@@ -17,8 +17,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Unit tests
-        run: python -m unittest discover -s tests -t . -v
+      - run: pip install pytest
+      - name: Tests
+        run: python -m pytest -q
       - name: Command line smoke test
         run: python -m prompt_vault --help
 

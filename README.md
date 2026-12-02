@@ -77,21 +77,38 @@ integrity: event 2: content does not match its hash; event 2: triage v1 text doe
 
 `examples/demo.sh` reproduces this. The vault lives in `prompts.vault.jsonl` (or `--file`, or `PROMPT_VAULT_FILE`). Commands: `commit`, `ls`, `log`, `show`, `diff`, `tag`, `deploy` (`--lint`, `--gate-cmd`), `rollback`, `blame`, `lint`, `render`, `vars`, `policy`, `deploys`, `verify` (`--head`), `head`. Exit codes: `0` fine, `1` refused or findings, `2` error.
 
+## Durable store, concurrency and composition
+
+A vault file ending in `.db` or `.sqlite` is kept in SQLite (WAL, `synchronous=FULL`) instead of a rewritten JSONL file. The same hash chain is stored one event per row, every mutation runs in a single `BEGIN IMMEDIATE` transaction, and each writer first replays what other writers appended, verifying the chain as it goes. Pass `expected=` to `commit` to get a `ConflictError` instead of last-writer-wins.
+
+Prompts can include each other with `{{> name}}` or `{{> name@v2}}`. `compose.compile` expands the tree and returns the pinned closure (the digest of every prompt used) with one hash over it; `compose.impact` lists everything a change would touch; cycles are reported with their path, and `closure_gate` refuses to release a prompt that does not compile and records the closure hash in the deploy event.
+
+```
+export PROMPT_VAULT_FILE=prompts.db
+python -m prompt_vault commit tone --text "Be brief."
+python -m prompt_vault commit agent --text "You are {{role}}. {{> tone}}"
+python -m prompt_vault compile agent      # text on stdout, closure hash on stderr
+python -m prompt_vault impact tone        # agent
+python -m prompt_vault graph              # exit 1 if there is a cycle
+```
+
+`PYTHONPATH=. python examples/composed_release.py` runs the whole flow. Details and measurements: `STATUS.md` and `docs/EVOLUTION.md`.
+
 ## Honest limits
 
 - **It proves history was not altered, not that history was wise.** The chain shows the log is exactly what was written. It does not stop someone with write access from rebuilding the whole file with a fresh chain, which is why `head` is meant to be published or signed outside the file.
 - **The gate is only as good as the check behind it.** A `threshold_gate` over a thin eval suite passes thin prompts. Use a gate that knows how much a score can be trusted, such as eval.forge's noninferiority gate.
 - **The linter is static.** It sees text, not behaviour. It will not catch a prompt that is well formed and wrong. The token count is an estimate (about 4 characters per token for ASCII, 2 otherwise), good to a factor of about 1.5.
 - **Breaking means callers' variables.** It does not mean the model's behaviour changed. That is what evals are for.
-- **One file, one writer.** Commands read the file, change it and rewrite it atomically. Two people deploying at the same moment need a lock outside this library.
+- **JSONL is one writer.** The `.jsonl` file is read, changed and rewritten atomically, so two people deploying at once need a lock outside this library. The `.db` store removes that limit (see above).
 
 ## Tests
 
 ```
-python -m unittest discover -s tests -t . -v
+python -m pytest -q
 ```
 
-78 tests, including tampering in several forms (edited text, edited text with a recomputed digest, removed and reordered events, truncation) and gates that crash. Ruff and mypy strict run in CI on Python 3.10 to 3.13.
+98 tests (78 original), including tampering in several forms (edited text, edited text with a recomputed digest, removed and reordered events, truncation) and gates that crash. Ruff and mypy strict run in CI on Python 3.10 to 3.13.
 
 **Related repositories:** [eval.forge](https://github.com/AndMaverick/eval.forge) supplies the check a promotion gate should rest on. [mao-framework](https://github.com/AndMaverick/mao-framework) has a smaller module, `mao.vault`, that versions prompts behind gated deploys inside a governed run.
 
