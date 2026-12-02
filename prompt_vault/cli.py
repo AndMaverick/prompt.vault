@@ -104,6 +104,9 @@ def main(argv: list[str] | None = None) -> int:
     dl.add_argument("name", nargs="?")
     sub.add_parser("head")
     sub.add_parser("graph", help="include dependencies between prompts ({{> name}}); exit 1 if there is a cycle")
+    ip = sub.add_parser("import", help="load a JSONL vault into an empty .db file, keeping the hash chain; refuses a log that does not verify")
+    ip.add_argument("path")
+    ip.add_argument("--head", help="the head hash you published, to also catch truncation")
     im = sub.add_parser("impact", help="every prompt a change to NAME can alter")
     im.add_argument("name")
     cp = sub.add_parser("compile", help="expand includes and print the pinned closure hash")
@@ -199,6 +202,12 @@ def main(argv: list[str] | None = None) -> int:
             for cyc in cycles:
                 print("cycle: " + " -> ".join(cyc), file=sys.stderr)
             code = 1 if cycles else 0
+        elif args.cmd == "import":
+            if not isinstance(vault, DurableVault):
+                raise ValueError("import needs a --file ending in .db or .sqlite")
+            with open(args.path, encoding="utf-8") as fh:
+                count = vault.import_jsonl(fh.read(), args.head)
+            print(f"imported {count} events, head {vault.head}")
         elif args.cmd == "impact":
             print("\n".join(compose.impact(vault, args.name)) or "nothing depends on it")
         elif args.cmd == "compile":

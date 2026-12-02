@@ -145,3 +145,21 @@ def test_cli_durable_db_and_compose(tmp_path, capsys):
     assert main(["--file", db, "graph"]) == 1
     assert "cycle: " in capsys.readouterr().err
     assert main(["--file", db, "verify"]) == 0
+
+
+def test_cli_import_jsonl_into_db(tmp_path, capsys):
+    from prompt_vault import PromptVault
+    from prompt_vault.cli import main
+    m = PromptVault()
+    m.commit("a", "one")
+    m.commit("a", "two")
+    src = tmp_path / "in.jsonl"
+    m.save(str(src))
+    db = str(tmp_path / "o.db")
+    assert main(["--file", db, "import", str(src), "--head", m.head]) == 0
+    assert m.head in capsys.readouterr().out
+    assert main(["--file", db, "verify", "--head", m.head]) == 0
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text(src.read_text().replace("one", "ONE"))
+    assert main(["--file", str(tmp_path / "p.db"), "import", str(bad)]) == 2
+    assert main(["--file", str(tmp_path / "q.jsonl"), "import", str(src)]) == 2
