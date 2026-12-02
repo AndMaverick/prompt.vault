@@ -4,13 +4,13 @@ Measured on 2026-12-02, Python 3.13, shared container (2 CPUs, other jobs runnin
 
 ## Size
 
-- Product source (`git ls-files 'prompt_vault/*.py'`): 1513 physical lines, 1260 non-blank. New in this round: `durable.py`, `compose.py`, `tenancy.py`, plus edits to `cli.py` and `__init__.py`.
-- Tests (`git ls-files 'tests/*.py'`): 1237 physical lines, 1029 non-blank. New: `test_durable.py`, `test_compose.py`, `test_migrate_import.py`, `test_tenancy.py`, two CLI tests.
+- Product source (`git ls-files 'prompt_vault/*.py'`): 1738 physical lines, 1444 non-blank. New in this round: `durable.py`, `compose.py`, `tenancy.py`, `semdiff.py`, `lifecycle.py`, plus edits to `cli.py` and `__init__.py`.
+- Tests (`git ls-files 'tests/*.py'`): 1390 physical lines, 1157 non-blank. New: `test_durable.py`, `test_compose.py`, `test_migrate_import.py`, `test_tenancy.py`, `test_lifecycle.py`, two CLI tests.
 
 ## Tests
 
-- `python -m pytest -q`: 120 passed, 0 failed, 3.33 s. 78 of those are the original tests, unchanged. Load average at the start of the run: 1.06.
-- Coverage (`coverage run --branch`): 97% total, `durable.py` 96%, `compose.py` 95%, `tenancy.py` 94%.
+- `python -m pytest -q`: 130 passed, 0 failed, 1.84 s. 78 of those are the original tests, unchanged. Load average at the start of the run: 1.51.
+- Coverage (`coverage run --branch`): 96% total, `durable.py` 96%, `compose.py` 95%, `tenancy.py` 94%, `lifecycle.py` 91%, `semdiff.py` 100%.
 - `ruff check .` clean, `mypy --strict prompt_vault` clean.
 
 ## What the new tests do
@@ -24,6 +24,10 @@ Measured on 2026-12-02, Python 3.13, shared container (2 CPUs, other jobs runnin
 - JSONL import: the chain, heads and JSONL round-trip are byte-identical; edited, reordered, dropped-middle, garbage and truncated (against a published head) logs are rejected and nothing is written; a non-empty database refuses the import.
 - Reads (`get`, `history`, `names`, `tags`, `events`, `head`, `size`, `deploy_log`) refresh from the database, tested across two connections.
 - Tenancy, on both the in-memory and SQLite vaults: role ordering, immediate revocation (including a view made before the revocation), names that try to address another tenant (separators, `..`, NUL, empty), cross-tenant includes refused at commit and at compile (including text written underneath the view), author forced to the principal, events filtered to the tenant, 500 seeded random hostile names, and three tenants committing concurrently on separate connections.
+- Grants as chain events: replayed by a new connection, revocation effective across connections at once, a tenant admin cannot grant outside its tenant or promote a writer, a forged grant row breaks the chain on open. Upgrade: a database built by the code at 36cec4e (`git archive`) opens with the new code, then takes grants (the SQLite schema did not change, grants are a new event type).
+- Semantic diff: variables added, removed and retyped, includes added, removed and repinned, score symmetry and determinism, and a documented limit (a negation keeps a high score).
+- Drift gate: structural change, similarity and evaluation score or regression refuse a release; the full diff and scores are in the deploy event, pass or fail.
+- Rollback impact: dependants (transitive, newest versions) whose required variables change or that stop compiling block a rollback unless forced; pinned includes are unaffected; refused, forced and clear outcomes are events in the chain.
 - 80 seeded random operations produce byte-identical JSONL to the in-memory vault.
 - Random DAGs (seeded) never report a cycle, random back edges always do; a 5000-node chain does not overflow the stack.
 
@@ -49,7 +53,10 @@ Three runs, because the durable figures moved a lot between them with disk and C
 
 - Gates run inside the write transaction and hold the write lock while they run. This is deliberate: the gate must judge the version that actually moves, so check and move cannot be separated. Other writers wait up to the 60 s busy timeout.
 - Reads refresh from the database on every call, which costs one indexed query each.
-- Tenancy grants live in memory in `AccessPolicy`, not in the chain, and the tenant namespace is a name prefix inside one shared log: it isolates the API, not the file. Anyone with the SQLite file can read every tenant. `admin` currently equals `releaser`.
+- Tenancy grants are chain events only when `AccessPolicy(vault)` is used; the default `AccessPolicy()` keeps them in memory. The tenant namespace is a name prefix inside one shared log: it isolates the API, not the file. Anyone with the SQLite file can read every tenant. `admin` can also grant and revoke inside its own tenant. The first grant for a tenant has to come from code that holds the vault, not from a tenant view.
+- The similarity score is lexical and order sensitive; see `prompt_vault/semdiff.py`. It flags large or structural edits and says nothing about behaviour.
+- `safe_rollback` checks and then rolls back as separate writes, so a concurrent writer can change a dependant in between. Rollback impact is judged on required variables and compilation, not on behaviour.
+- Reading a database that contains grant or rollback events with the 09b3151 or 36cec4e code was not tested; those versions ignore unknown event types in `_apply` by reading, but this was not run.
 - An unpinned include follows the newest version. If two paths in one tree need different versions of a prompt, `compile` raises rather than choosing.
 - Plain `commit` does not check for include cycles; `compose.commit_checked`, `closure_gate` and `graph` do.
 - The SQLite file can be rebuilt wholesale with a fresh chain by someone with write access. Publish `head` outside the file to detect that.

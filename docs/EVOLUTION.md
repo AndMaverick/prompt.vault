@@ -16,6 +16,7 @@ New work, 2026-12-02 (local commits):
 - f2af63d versioned schema and migration, JSONL import, fresh reads.
 - c26bfa9 tenant isolation and roles.
 - bb9a0f5 CLI import.
+- 46ede84 grants in the chain, semantic diff, drift gate, rollback impact check.
 - 09b3151 carries README, STATUS.md, CHANGELOG.md and this file, and the CI change to pytest.
 
 ## 2. Defects and corrections
@@ -36,6 +37,7 @@ No defects were found in the baseline code during this work. The existing 78 tes
 - `prompt_vault/compose.py`: `compile`, `closure_hash`, `verify_closure`, `find_cycles`, `impact`, `commit_checked`, `closure_gate`. Tests: `tests/test_compose.py`.
 - `prompt_vault/tenancy.py`: `TenantView`, `AccessPolicy`, `_Scoped`. Tests: `tests/test_tenancy.py` (roles, revocation, hostile names, cross-tenant includes, forged author, concurrency).
 - `prompt_vault/durable.py`: `_migrate`, `SCHEMA_VERSION`, `import_jsonl`, fresh reads. Tests: `tests/test_migrate_import.py` (upgrade from the 09b3151 schema built with `git archive`, import and tamper rejection, cross-connection reads).
+- `prompt_vault/semdiff.py`: `semantic_diff`, `nodes`. `prompt_vault/lifecycle.py`: `drift_gate`, `rollback_impact`, `safe_rollback`. Grants: `PromptVault.grant`, `AccessPolicy(vault)`. Tests: `tests/test_lifecycle.py`.
 - CLI: `import`, `graph`, `impact`, `compile`, and `.db` files, tested in `tests/test_cli.py::test_cli_durable_db_and_compose`.
 - Worked example: `examples/composed_release.py`. Benchmark: `bench.py`.
 
@@ -44,14 +46,18 @@ No defects were found in the baseline code during this work. The existing 78 tes
 - Reads refresh on every call: simple and always correct, at the cost of a query per read.
 - Gates stay under the write lock because the check and the move must be one atomic step; this serialises slow gates.
 
+- Grants are ordinary events in the same chain (`grant` events, replayed into `PromptVault.grants`), so there is one log to publish and verify. `note()` records informational events (rollback checks) the same way and changes no state.
+- The semantic diff works on parsed nodes (words, variables, includes), and its score averages both directions so it is symmetric. It is lexical on purpose: cheap, deterministic and explainable, with the limits stated in `semdiff.py`.
+- The drift gate returns its evidence through the existing gate result, so the decision lands in the deploy event with no new mechanism. Rollback impact compiles each dependant before and after against an overlay of the vault, without writing anything.
+
 ## 5. Unresolved challenges kept on purpose
 
-See the known limitations in `STATUS.md`: gates under the write lock, tenancy isolating the API but not the file, in-memory grants, global stages, no prompt config schema migration, no power-loss test.
+See the known limitations in `STATUS.md`: gates under the write lock, tenancy isolating the API but not the file, grants in memory unless a vault-backed policy is used, global stages, a non-atomic check-then-rollback, a lexical similarity score, no prompt config schema migration, no power-loss test.
 
 ## 6. Reproduction
 
 ```
-python -m pytest -q                       # 120 passed in 3.33 s
+python -m pytest -q                       # 130 passed in 1.84 s
 python -m coverage run --branch -m pytest -q && python -m coverage report
 python bench.py                           # figures in STATUS.md
 PYTHONPATH=. python examples/composed_release.py

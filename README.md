@@ -92,7 +92,7 @@ python -m prompt_vault impact tone        # agent
 python -m prompt_vault graph              # exit 1 if there is a cycle
 ```
 
-The file is versioned (`PRAGMA user_version`) and older files are upgraded on open. `prompt_vault import log.jsonl` loads a JSONL vault into an empty `.db`, keeping the chain and refusing a log that does not verify. `tenancy.TenantView` gives each principal a role-checked, per-tenant view of one vault, and refuses includes across tenants.
+The file is versioned (`PRAGMA user_version`) and older files are upgraded on open. `prompt_vault import log.jsonl` loads a JSONL vault into an empty `.db`, keeping the chain and refusing a log that does not verify. `tenancy.TenantView` gives each principal a role-checked, per-tenant view of one vault, and refuses includes across tenants; `AccessPolicy(vault)` records grants in the hash chain. `semdiff.semantic_diff`, `drift_gate` and `safe_rollback` (refuses a rollback that breaks dependants unless forced, and records the decision) are in `prompt_vault/semdiff.py` and `prompt_vault/lifecycle.py`.
 
 `PYTHONPATH=. python examples/composed_release.py` runs the whole flow. Details and measurements: `STATUS.md` and `docs/EVOLUTION.md`.
 
@@ -110,7 +110,7 @@ The file is versioned (`PRAGMA user_version`) and older files are upgraded on op
 python -m pytest -q
 ```
 
-120 tests (78 original), including tampering in several forms (edited text, edited text with a recomputed digest, removed and reordered events, truncation) and gates that crash. Ruff and mypy strict run in CI on Python 3.10 to 3.13.
+130 tests (78 original), including tampering in several forms (edited text, edited text with a recomputed digest, removed and reordered events, truncation) and gates that crash. Ruff and mypy strict run in CI on Python 3.10 to 3.13.
 
 **Related repositories:** [eval.forge](https://github.com/AndMaverick/eval.forge) supplies the check a promotion gate should rest on. [mao-framework](https://github.com/AndMaverick/mao-framework) has a smaller module, `mao.vault`, that versions prompts behind gated deploys inside a governed run.
 
